@@ -6,6 +6,7 @@
  *   direct360-helper-agent(.exe) the agent (built before this runs, passed as --agent)
  *   direct360-agent(.cmd)      the old name: a .cmd (Windows) or symlink (Linux) that runs direct360-helper-agent
  *   worker/ src/ lib/          the job pipeline from kneoio/direct360-pipeline (worker/render.js and what it imports),
+ *   manifest.json              the pipeline commit it is built from, {"pipeline": "<commit>"}
  *   package.json               its fonts and watermark; the pipeline's package.json makes Node read them as ES modules
  *   worker/gpmf/gpmf2json      GoPro telemetry reader, built here from the pipeline's worker/gpmf
  *   node/                      Node.js, which still runs the pipeline
@@ -199,6 +200,11 @@ try {
   if (T.exe) fs.writeFileSync(path.join(OUT, 'direct360-agent.cmd'), '@"%~dp0direct360-helper-agent.exe" %*\r\n');
   else fs.symlinkSync('direct360-helper-agent', path.join(OUT, 'direct360-agent'));
   for (const rel of ['package.json', 'lib/fonts', 'lib/watermark.png', ...(await pipelineFiles())]) copyFromPipeline(rel);
+  // manifest.json: the pipeline commit it is built from (direct360-pipeline src/version.js pipelineCommit), logged by
+  // every job. The same file the cloud worker's image carries.
+  const commit = spawnSync('git', ['-C', PIPELINE, 'rev-parse', '--short=7', 'HEAD'], { encoding: 'utf8' });
+  if (commit.status !== 0 || !/^[0-9a-f]{7}$/.test(commit.stdout.trim())) throw new Error(`no pipeline commit at ${PIPELINE}: ${commit.stderr}`);
+  fs.writeFileSync(path.join(OUT, 'manifest.json'), `${JSON.stringify({ pipeline: commit.stdout.trim() })}\n`);
   fs.copyFileSync(path.join(PIPELINE, 'LICENSE'), path.join(OUT, 'worker', 'LICENSE'));
   buildGpmf();
   await fetchNode(work);
