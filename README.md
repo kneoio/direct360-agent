@@ -8,6 +8,11 @@ It pairs with a one-time code from Settings → Processing, takes jobs from the
 Direct360 server by long poll, reports progress and live usage (CPU load, busy cores, memory), stops a job's whole
 process tree when the server cancels it, and reports the result. ffmpeg does the video work, unchanged.
 
+A `.360` added in Direct360 on the same computer, while the stitch runs here, is not uploaded: the page hands it to the
+agent's local receiver on `127.0.0.1:47360` (the pipeline's `worker/receive.js`, kept in `~/.direct360-agent-uploads`
+until its stitch), and only the stitched video and the preview go to the cloud. The receiver takes files only from the
+Direct360 site, with the server's ticket for that upload.
+
 ## Status
 
 Windows and Linux (Ubuntu): a tray app with an installer (`.exe`, `.deb`), connecting in the browser like
@@ -101,7 +106,7 @@ All members use two-factor authentication on GitHub and SignPath.
 
 This program does not send any information to other networked systems unless the user asks it to. Once the user
 connects it to their Direct360 account (by entering a connection code or confirming in the browser), it talks only to
-direct360.app: it sends this computer's name, operating system, processor, memory and the video encoders and tools it
+direct360.app (and listens on 127.0.0.1, this computer only, for files the Direct360 page hands it): it sends this computer's name, operating system, processor, memory and the video encoders and tools it
 has, so Direct360 can offer the right jobs, and it downloads and uploads the files of the jobs it runs. See the
 [Direct360 privacy policy](https://direct360.app/privacy).
 

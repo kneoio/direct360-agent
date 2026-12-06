@@ -20,6 +20,7 @@ const Api = @import("api.zig").Api;
 const agent = @import("agent.zig");
 const config = @import("config.zig");
 const job = @import("job.zig");
+const receiver = @import("receiver.zig");
 const jobs = @import("jobs.zig");
 const log = @import("log.zig");
 const machine = @import("machine.zig");
@@ -194,6 +195,10 @@ pub fn main(init: std.process.Init) !void {
     if (home) |h| if (env.get("D360_SOURCE_CACHE_DIR") == null)
         try env.put("D360_SOURCE_CACHE_DIR", try std.fs.path.join(arena, &.{ h, ".direct360-agent-cache" }));
     if (env.get("D360_SOURCE_CACHE_MAX_GB") == null) try env.put("D360_SOURCE_CACHE_MAX_GB", "20");
+    // A .360 the page hands to this agent on the computer (receiver.zig) waits in ~/.direct360-agent-uploads for its
+    // stitch; the stitch job removes it once the stitched master is in the cloud.
+    if (home) |h| if (env.get("D360_LOCAL_UPLOADS") == null)
+        try env.put("D360_LOCAL_UPLOADS", try std.fs.path.join(arena, &.{ h, ".direct360-agent-uploads" }));
 
     // What is missing to run jobs, as one sentence: the terminal stops with it, the tray shows it.
     const missing: ?[]const u8 = if (machine.output(arena, io, &.{ ffmpeg, "-hide_banner", "-version" }) == null)
@@ -227,6 +232,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     const cfg_path = (try config.path(arena, env)) orelse fail("No home folder (HOME / USERPROFILE) to keep the pairing in.", .{});
+    try env.put("D360_AGENT_CONFIG", cfg_path);
     var cfg = try config.load(arena, io, cfg_path);
     if (opts.server) |s| cfg.server = s;
     var session = try sess.Session.init(gpa, io, cfg.server, cfg.token, cfg.web);
@@ -286,6 +292,14 @@ pub fn main(init: std.process.Init) !void {
     };
 
     platform.endChildrenWithAgent();
+    // The local receiver (worker/receive.js beside render.js): the page on this computer hands a .360 to it.
+    if (missing == null) if (render_js) |r| {
+        const receive_js = try std.fs.path.join(arena, &.{ std.fs.path.dirname(r) orelse ".", "receive.js" });
+        if (exists(io, receive_js)) {
+            const t = try std.Thread.spawn(.{}, receiver.keep, .{ &ctx, receive_js });
+            t.detach();
+        } else log.say(io, "warning: worker/receive.js is missing; the page cannot hand files to this agent", .{});
+    };
     if (tray_app) {
         if (missing) |m| {
             log.say(io, "cannot run jobs: {s}", .{m});

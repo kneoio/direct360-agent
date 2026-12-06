@@ -26,13 +26,18 @@ const progress_every_ms = 3000;
 /// The process group of each running job (POSIX; render.js's pid, 0 when the slot is free), for stopAll.
 var groups: [jobs.slots]std.atomic.Value(i32) = @splat(.init(0));
 
-/// Stops every running job's process tree at once, as the agent ends. Safe in a signal handler.
+/// The local receiver's process group (receiver.zig; 0 while it is not running), for stopAll.
+pub var receiver_group: std.atomic.Value(i32) = .init(0);
+
+/// Stops every running job's process tree, and the local receiver, at once, as the agent ends. Safe in a signal handler.
 pub fn stopAll() void {
     if (builtin.os.tag == .windows) return;
     for (&groups) |*g| {
         const pid = g.load(.acquire);
         if (pid > 0) std.posix.kill(-pid, .TERM) catch {};
     }
+    const r = receiver_group.load(.acquire);
+    if (r > 0) std.posix.kill(-r, .TERM) catch {};
 }
 
 /// render.js lines worth showing without --verbose: failures, stalls, retries and fallbacks.

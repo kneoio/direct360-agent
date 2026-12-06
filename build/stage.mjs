@@ -96,10 +96,11 @@ function findFile(dir, name) {
   return null;
 }
 
-/** worker/render.js and every file it imports, relative to the pipeline folder (its own collector). */
+/** worker/render.js, worker/receive.js (the local receiver) and every file they import, relative to the pipeline folder (its own collector). */
 async function pipelineFiles() {
   const { importedFiles } = await import(path.join(PIPELINE, 'src', 'version.js'));
-  return importedFiles(path.join(PIPELINE, 'worker', 'render.js')).map((f) => path.relative(PIPELINE, f));
+  const files = ['render.js', 'receive.js'].flatMap((name) => importedFiles(path.join(PIPELINE, 'worker', name)));
+  return [...new Set(files)].map((f) => path.relative(PIPELINE, f));
 }
 
 function copyFromPipeline(rel) {
