@@ -40,7 +40,7 @@ fn statsLoop(ctx: *job.Ctx, info: *const machine.Info, session: *Session, genera
         const wait: u64 = if (busy or first) stats_busy_ms else stats_idle_ms;
         first = false;
         io.sleep(.fromMilliseconds(@intCast(wait)), .awake) catch return;
-        if (session.changed(generation)) return;
+        if (session.changed(generation) or !ctx.serving.load(.acquire)) return;
         since_hello += wait;
         if (since_hello >= hello_every_ms) {
             since_hello = 0;
@@ -76,6 +76,8 @@ const NextJob = struct { id: []const u8, input: std.json.Value };
 /// pairing changes (`error.Restart`). The server not being reached is not an error: the loop keeps trying.
 pub fn serve(ctx: *job.Ctx, info: *const machine.Info, session: *Session, generation: u64) !void {
     const io = ctx.io;
+    ctx.serving.store(true, .release);
+    defer ctx.serving.store(false, .release);
     var api = Api.init(ctx.gpa, io, ctx.server, ctx.token);
     defer api.deinit();
     var backoff_ms: u64 = 0;

@@ -19,6 +19,9 @@ pub const Ctx = struct {
     verbose: bool,
     table: *jobs.Table,
     active: *std.atomic.Value(u32),
+    /// True while the job loop of this pairing runs; the stats loop stops with it, so the server never takes a
+    /// helper that takes no jobs as running.
+    serving: std.atomic.Value(bool) = .init(true),
 };
 
 const progress_every_ms = 3000;
