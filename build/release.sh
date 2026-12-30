@@ -14,6 +14,7 @@
 #   ZIG       the zig to use; default: zig on PATH, else the newest in ~/.local/share/zig/
 #   PIPELINE  a git checkout of kneoio/direct360-pipeline with no local changes (the release is built from its
 #             commit); default: ~/WebstormProjects/direct360-pipeline
+#   GPU_STITCH  the folder build/windows/gpu-stitch.ps1 wrote (it builds on Windows only), for the installer
 #
 # Needs Node 20+, dpkg-deb, makensis (Ubuntu: apt install nsis), curl access to nodejs.org and the ffmpeg builds,
 # and for --publish a gh signed in with write access to kneoio/direct360-agent. The commit being released should be pushed first (the release is tagged on it).
@@ -39,6 +40,7 @@ PIPELINE=${PIPELINE:-$HOME/WebstormProjects/direct360-pipeline}
 # autocrlf and fileMode as Windows' git has them, so a Windows checkout seen from WSL is not taken for changed.
 [ -z "$(git -C "$PIPELINE" -c core.autocrlf=true -c core.fileMode=false status --porcelain)" ] || fail "$PIPELINE has local changes: the package must be built from a pushed commit"
 pipeline_commit=$(git -C "$PIPELINE" rev-parse --short HEAD)
+[ -f "${GPU_STITCH:-}/gpu-stitch.exe" ] || fail "set GPU_STITCH to the folder build/windows/gpu-stitch.ps1 wrote"
 version=$(sed -n 's/.*\.version = "\(.*\)".*/\1/p' build.zig.zon)
 [ -n "$version" ] || fail "no version in build.zig.zon"
 # The agent says its own version (src/machine.zig): it must be the release's.
@@ -59,7 +61,7 @@ sh build/linux/deb.sh dist/linux-x64 "$version" dist
 # The packaged agent must start and find its ffmpeg, Node and pipeline.
 dist/linux-x64/direct360-helper-agent info --headless --no-log 2>&1 | grep -q '"ffmpeg"' || fail "the Linux package does not run"
 
-node build/stage.mjs --target windows-x64 --pipeline "$PIPELINE" --agent zig-out-release/windows/bin/direct360-helper-agent.exe
+node build/stage.mjs --target windows-x64 --pipeline "$PIPELINE" --agent zig-out-release/windows/bin/direct360-helper-agent.exe --gpu-stitch "$GPU_STITCH"
 
 # The Windows installer.
 makensis -V2 "-DSOURCEDIR=$here/dist/windows-x64" "-DVERSION=$version" "-DOUTDIR=$here/dist" build/windows/installer.nsi

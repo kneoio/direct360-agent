@@ -222,7 +222,10 @@ pub fn main(init: std.process.Init) !void {
             try env.put("GPMF2JSON", beside);
         }
     };
-    const gpu_stitch = env.get("D360_GPU_STITCH") orelse "gpu-stitch";
+    // The bundled gpu-stitch (Windows), else D360_GPU_STITCH or the one on PATH. render.js runs the same one.
+    const bundled_gpu = try std.fs.path.join(arena, &.{ exe_dir, "gpu-stitch", "gpu-stitch" ++ exe_suffix });
+    const gpu_stitch = env.get("D360_GPU_STITCH") orelse (if (exists(io, bundled_gpu)) bundled_gpu else "gpu-stitch");
+    try env.put("D360_GPU_STITCH", gpu_stitch);
     const info = try machine.collect(arena, io, .{ .ffmpeg = ffmpeg, .ffprobe = ffprobe, .gpmf = gpmf, .aria2c = aria2c }, gpu_stitch, env.get("COMPUTERNAME"));
 
     if (opts.command == .info) {
@@ -270,6 +273,7 @@ pub fn main(init: std.process.Init) !void {
         info.memoryGb,
         if (info.encoders.len > 0) try std.mem.join(arena, ", ", info.encoders) else "none",
     });
+    log.say(io, ".360 videos are converted on the {s}", .{if (info.gpuStitch) "graphics card" else "processor (no NVIDIA card this agent can use)"});
     if (!info.overlay) log.say(io, "warning: this ffmpeg has no libass (`ass` filter); renders with the info overlay will fail", .{});
     if (!info.gpmf) log.say(io, "warning: gpmf2json is missing; GoPro telemetry will fail (build it in worker/gpmf)", .{});
     if (!info.aria2c) log.say(io, "warning: aria2 is not installed; sources download over one connection, which is slower. Install it: {s}", .{machine.aria2Install()});

@@ -52,13 +52,14 @@ pub fn notable(line: []const u8) bool {
     return false;
 }
 
-/// The job's input with the GPU stitch switched to the CPU when this computer has no gpu-stitch.
+/// The job's input with the stitch engine of this computer, chosen before the job starts: the graphics card when
+/// gpu-stitch can run here, else the processor.
 pub fn prepareInput(arena: std.mem.Allocator, input_json: []const u8, gpu_stitch: bool) !struct { json: []const u8, task: []const u8 } {
     var value = try std.json.parseFromSliceLeaky(std.json.Value, arena, input_json, .{});
     if (value != .object) return error.BadJobInput;
     const task = if (value.object.get("task")) |t| (if (t == .string) t.string else "render") else "render";
-    if (value.object.get("stitch_engine")) |e| {
-        if (e == .string and std.mem.eql(u8, e.string, "gpu") and !gpu_stitch) try value.object.put(arena, "stitch_engine", .{ .string = "cpu" });
+    if (std.mem.eql(u8, task, "stitch") or std.mem.eql(u8, task, "stitch_proxy")) {
+        try value.object.put(arena, "stitch_engine", .{ .string = if (gpu_stitch) "gpu" else "cpu" });
     }
     return .{ .json = try std.json.Stringify.valueAlloc(arena, value, .{}), .task = task };
 }
@@ -245,7 +246,8 @@ fn runInner(ctx: *Ctx, id: []const u8, input_json: []const u8) !void {
     const slot = ctx.table.add(io, id, input.task) orelse return error.NoFreeSlot;
     defer ctx.table.remove(io, slot);
     const started = Io.Clock.awake.now(io);
-    log.say(io, "job {s}: {s} started", .{ id, input.task });
+    const on = if (!std.mem.startsWith(u8, input.task, "stitch")) "" else if (ctx.gpu_stitch) " on the graphics card" else " on the processor";
+    log.say(io, "job {s}: {s} started{s}", .{ id, input.task, on });
 
     var child = try std.process.spawn(io, .{
         .argv = &.{ ctx.node, ctx.render_js },
@@ -303,15 +305,17 @@ fn runInner(ctx: *Ctx, id: []const u8, input_json: []const u8) !void {
     report(ctx, id, .{ .@"error" = msg });
 }
 
-test "the GPU stitch becomes CPU without gpu-stitch; the task is read" {
+test "a stitch runs on the graphics card when this computer can, else on the processor" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const a = try prepareInput(arena.allocator(), "{\"task\":\"stitch\",\"stitch_engine\":\"gpu\"}", false);
-    try std.testing.expectEqualStrings("stitch", a.task);
-    try std.testing.expect(std.mem.indexOf(u8, a.json, "\"stitch_engine\":\"cpu\"") != null);
-    const b = try prepareInput(arena.allocator(), "{\"stitch_engine\":\"gpu\"}", true);
-    try std.testing.expectEqualStrings("render", b.task);
-    try std.testing.expect(std.mem.indexOf(u8, b.json, "\"gpu\"") != null);
+    const a = try prepareInput(arena.allocator(), "{\"task\":\"stitch_proxy\"}", true);
+    try std.testing.expectEqualStrings("stitch_proxy", a.task);
+    try std.testing.expect(std.mem.indexOf(u8, a.json, "\"stitch_engine\":\"gpu\"") != null);
+    const b = try prepareInput(arena.allocator(), "{\"task\":\"stitch\",\"stitch_engine\":\"gpu\"}", false);
+    try std.testing.expect(std.mem.indexOf(u8, b.json, "\"stitch_engine\":\"cpu\"") != null);
+    const c = try prepareInput(arena.allocator(), "{}", true);
+    try std.testing.expectEqualStrings("render", c.task);
+    try std.testing.expect(std.mem.indexOf(u8, c.json, "stitch_engine") == null);
 }
 
 test "the result is render.js's last stdout line, when it is JSON" {

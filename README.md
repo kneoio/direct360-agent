@@ -19,6 +19,12 @@ Windows and Linux (Ubuntu): a tray app with an installer (`.exe`, `.deb`), conne
 direct360-helper 2.0.4. Jobs run the job pipeline from [kneoio/direct360-pipeline](https://github.com/kneoio/direct360-pipeline) (`worker/render.js`) on Node,
 bundled; porting it to Zig is the next stage. Not yet: self-update, a macOS package.
 
+## Graphics card
+
+On Windows with an NVIDIA card (GTX 16 / RTX 20 or newer, with a current driver) `.360` videos are converted on the card
+(`gpu-stitch`); otherwise on the processor. The agent checks at start and says which in its log. A conversion that fails
+on the card fails; it is not repeated on the processor. Renders and MP4 previews use the processor.
+
 ## Windows
 
 `Direct360AgentSetup.exe` installs it for the current user (no administrator rights) and starts it. The

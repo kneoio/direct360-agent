@@ -26,7 +26,28 @@ env:
   ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
 
 jobs:
+  gpu-stitch:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: agent
+      - uses: actions/checkout@v7
+        with:
+          repository: kneoio/direct360-pipeline
+          ref: ${{ inputs.pipeline_ref }}
+          path: pipeline
+      - name: Build gpu-stitch
+        run: ./agent/build/windows/gpu-stitch.ps1 -Pipeline "$env:GITHUB_WORKSPACE/pipeline" -Out "$env:GITHUB_WORKSPACE/gpu-stitch"
+        shell: pwsh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gpu-stitch-windows
+          path: gpu-stitch/
+          if-no-files-found: error
+
   release:
+    needs: gpu-stitch
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -37,6 +58,10 @@ jobs:
           repository: kneoio/direct360-pipeline
           ref: ${{ inputs.pipeline_ref }}
           path: pipeline
+      - uses: actions/download-artifact@v7
+        with:
+          name: gpu-stitch-windows
+          path: gpu-stitch
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -54,6 +79,7 @@ jobs:
         working-directory: agent
         env:
           PIPELINE: ${{ github.workspace }}/pipeline
+          GPU_STITCH: ${{ github.workspace }}/gpu-stitch
         run: |
           sh build/release.sh
           {

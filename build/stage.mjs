@@ -14,7 +14,10 @@
  *   aria2/                     Windows only: aria2c, which downloads sources over several connections (GPL-2.0;
  *                              COPYING and SOURCE.txt beside it). The Ubuntu package depends on apt's aria2 instead.
  *
+ *   gpu-stitch/                Windows only: the NVIDIA .360 converter (build/windows/gpu-stitch.ps1 builds it)
+ *
  *   node build/stage.mjs --target windows-x64|linux-x64 --agent <agent binary> --pipeline <direct360-pipeline checkout>
+ *     [--gpu-stitch <folder gpu-stitch.ps1 wrote>]   required for windows-x64
  *
  * Writes dist/<target>/ and dist/direct360-agent-<version>-<target>.zip (Windows) or .tar.gz (Linux).
  */
@@ -35,6 +38,7 @@ const TARGET = arg('target');
 // The job pipeline: a checkout of the public kneoio/direct360-pipeline (one copy, shared with the server and the cloud worker).
 const PIPELINE = path.resolve(arg('pipeline'));
 const AGENT = path.resolve(arg('agent'));
+const GPU_STITCH = TARGET === 'windows-x64' ? path.resolve(arg('gpu-stitch')) : null;
 const VERSION = fs.readFileSync(path.join(ROOT, 'build.zig.zon'), 'utf8').match(/\.version = "([^"]+)"/)[1];
 
 /** Per target: the Zig target for gpmf2json, the executable suffix, the Node build (and where node is in it), the
@@ -186,6 +190,7 @@ function notices() {
     '- Fonts in lib/fonts/, each with its licence beside it: DejaVu Sans Mono (Bitstream Vera licence) and Orbitron (SIL OFL 1.1).',
     '- Node.js (MIT and others): node/LICENSE.',
     '- ffmpeg/ffprobe (GPL): ffmpeg/LICENSE.txt and ffmpeg/SOURCE.txt.',
+    ...(GPU_STITCH ? ['- gpu-stitch (MIT) with FFmpeg libraries (LGPL) and the CUDA runtime (NVIDIA EULA): gpu-stitch/SOURCE.txt.'] : []),
     ...(T.aria2 ? ['- aria2c (GPL-2.0): aria2/COPYING and aria2/SOURCE.txt.'] : []),
     '',
   ].join('\n'));
@@ -208,6 +213,10 @@ try {
   fs.writeFileSync(path.join(OUT, 'manifest.json'), `${JSON.stringify({ pipeline: commit.stdout.trim() })}\n`);
   fs.copyFileSync(path.join(PIPELINE, 'LICENSE'), path.join(OUT, 'worker', 'LICENSE'));
   buildGpmf();
+  if (GPU_STITCH) {
+    if (!fs.existsSync(path.join(GPU_STITCH, 'gpu-stitch.exe'))) throw new Error(`no gpu-stitch.exe in ${GPU_STITCH}`);
+    fs.cpSync(GPU_STITCH, path.join(OUT, 'gpu-stitch'), { recursive: true });
+  }
   await fetchNode(work);
   await fetchFfmpeg(work);
   fetchAria2(work);
