@@ -14,7 +14,7 @@ $ffmpegUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$ff
 $work = Join-Path ([IO.Path]::GetTempPath()) "d360-gpu-$PID"
 $cuda = Join-Path $work 'cuda'
 New-Item -ItemType Directory -Force $cuda, $Out | Out-Null
-$manifest = Invoke-RestMethod "$cudaBase/release_$cudaRelease.json"
+$manifest = Invoke-RestMethod "$cudaBase/redistrib_$cudaRelease.json"
 foreach ($name in 'cuda_nvcc', 'cuda_cudart') {
   $part = $manifest.$name.'windows-x86_64'
   if (-not $part) { throw "no $name for windows-x86_64 in CUDA $cudaRelease" }
