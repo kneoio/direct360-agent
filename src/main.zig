@@ -228,6 +228,18 @@ pub fn main(init: std.process.Init) !void {
     try env.put("D360_GPU_STITCH", gpu_stitch);
     const info = try machine.collect(arena, io, .{ .ffmpeg = ffmpeg, .ffprobe = ffprobe, .gpmf = gpmf, .aria2c = aria2c }, gpu_stitch, env.get("COMPUTERNAME"));
 
+    // The graphics card, tried once at start and chosen for every job from then on (worker/cardcheck.js).
+    const card: machine.Card = if (missing != null) .{} else blk: {
+        const check = try std.fs.path.join(arena, &.{ std.fs.path.dirname(render_js.?) orelse ".", "cardcheck.js" });
+        break :blk machine.parseCard(arena, machine.output(arena, io, &.{ node, check }) orelse "");
+    };
+    if (card.card) |c| {
+        if (card.vulkan) try env.put("D360_CARD", c);
+        if (!info.gpuStitch) try env.put("D360_STITCH_CARD", c);
+        try env.put("D360_GPU_FFMPEG", ffmpeg);
+        if (env.get("D360_GPU_PARALLEL") == null) try env.put("D360_GPU_PARALLEL", "2");
+    }
+
     if (opts.command == .info) {
         const text = try std.json.Stringify.valueAlloc(arena, info, .{ .whitespace = .indent_2 });
         std.debug.print("{s}\n", .{text});
@@ -273,7 +285,9 @@ pub fn main(init: std.process.Init) !void {
         info.memoryGb,
         if (info.encoders.len > 0) try std.mem.join(arena, ", ", info.encoders) else "none",
     });
-    log.say(io, ".360 videos are converted on the {s}", .{if (info.gpuStitch) "graphics card" else "processor (no NVIDIA card this agent can use)"});
+    log.say(io, "graphics card: {s}", .{card.card orelse "none this agent can use"});
+    log.say(io, ".360 videos are converted on the {s}", .{if (info.gpuStitch) "graphics card" else if (card.card != null) "processor, with the graphics card decoding and encoding" else "processor"});
+    log.say(io, "exports are rendered on the {s}", .{if (card.card != null and card.vulkan) "graphics card (Vulkan and its encoder)" else "processor"});
     if (!info.overlay) log.say(io, "warning: this ffmpeg has no libass (`ass` filter); renders with the info overlay will fail", .{});
     if (!info.gpmf) log.say(io, "warning: gpmf2json is missing; GoPro telemetry will fail (build it in worker/gpmf)", .{});
     if (!info.aria2c) log.say(io, "warning: aria2 is not installed; sources download over one connection, which is slower. Install it: {s}", .{machine.aria2Install()});
@@ -290,6 +304,7 @@ pub fn main(init: std.process.Init) !void {
         .node = node,
         .render_js = render_js orelse "",
         .gpu_stitch = info.gpuStitch,
+        .card_render = card.card != null and card.vulkan,
         .verbose = opts.verbose,
         .table = &table,
         .active = &active,

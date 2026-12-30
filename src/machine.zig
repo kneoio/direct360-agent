@@ -6,7 +6,7 @@ const builtin = @import("builtin");
 const Io = std.Io;
 
 /// The agent's own release.
-pub const version = "0.2.31";
+pub const version = "0.2.32";
 /// The helper protocol it speaks, sent as `info.version`: the server refuses helpers older than its
 /// HELPER_MIN_VERSION (direct360-server src/localWorkers.js) and only reads plain numbers ("2.0.3"). 2.1.0: the
 /// pipeline with no camera grid (`proxy` takes a mode, `stitch_proxy`).
@@ -168,6 +168,23 @@ pub fn collect(arena: std.mem.Allocator, io: Io, tools: Tools, gpu_stitch: []con
         .gpuStitch = output(arena, io, &.{ gpu_stitch, "--version" }) != null,
         .aria2c = output(arena, io, &.{ tools.aria2c, "--version" }) != null,
     };
+}
+
+/// What worker/cardcheck.js found: the card whose encoder works (nvenc, amf, qsv) and whether v360_vulkan runs on it.
+pub const Card = struct { card: ?[]const u8 = null, vulkan: bool = false };
+
+pub fn parseCard(arena: std.mem.Allocator, text: []const u8) Card {
+    return std.json.parseFromSliceLeaky(Card, arena, std.mem.trim(u8, text, " \r\n\t"), .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch .{};
+}
+
+test "cardcheck.js output is read; anything else is no card" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = parseCard(arena.allocator(), "{\"card\":\"amf\",\"vulkan\":true}\n");
+    try std.testing.expectEqualStrings("amf", a.card.?);
+    try std.testing.expect(a.vulkan);
+    try std.testing.expect(parseCard(arena.allocator(), "{\"card\":null,\"vulkan\":false}").card == null);
+    try std.testing.expect(parseCard(arena.allocator(), "").card == null);
 }
 
 /// How to install aria2 on this system, for the log.

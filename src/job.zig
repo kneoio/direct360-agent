@@ -16,6 +16,7 @@ pub const Ctx = struct {
     node: []const u8,
     render_js: []const u8,
     gpu_stitch: bool,
+    card_render: bool,
     verbose: bool,
     table: *jobs.Table,
     active: *std.atomic.Value(u32),
@@ -54,12 +55,16 @@ pub fn notable(line: []const u8) bool {
 
 /// The job's input with the stitch engine of this computer, chosen before the job starts: the graphics card when
 /// gpu-stitch can run here, else the processor.
-pub fn prepareInput(arena: std.mem.Allocator, input_json: []const u8, gpu_stitch: bool) !struct { json: []const u8, task: []const u8 } {
+pub fn prepareInput(arena: std.mem.Allocator, input_json: []const u8, gpu_stitch: bool, card_render: bool) !struct { json: []const u8, task: []const u8 } {
     var value = try std.json.parseFromSliceLeaky(std.json.Value, arena, input_json, .{});
     if (value != .object) return error.BadJobInput;
     const task = if (value.object.get("task")) |t| (if (t == .string) t.string else "render") else "render";
     if (std.mem.eql(u8, task, "stitch") or std.mem.eql(u8, task, "stitch_proxy")) {
         try value.object.put(arena, "stitch_engine", .{ .string = if (gpu_stitch) "gpu" else "cpu" });
+    }
+    const preview = if (value.object.get("preview")) |p| (p == .bool and p.bool) else false;
+    if (std.mem.eql(u8, task, "render") and card_render and !preview) {
+        try value.object.put(arena, "render_engine", .{ .string = "gpu" });
     }
     return .{ .json = try std.json.Stringify.valueAlloc(arena, value, .{}), .task = task };
 }
@@ -242,7 +247,7 @@ fn runInner(ctx: *Ctx, id: []const u8, input_json: []const u8) !void {
     const io = ctx.io;
     var arena: std.heap.ArenaAllocator = .init(ctx.gpa);
     defer arena.deinit();
-    const input = try prepareInput(arena.allocator(), input_json, ctx.gpu_stitch);
+    const input = try prepareInput(arena.allocator(), input_json, ctx.gpu_stitch, ctx.card_render);
     const slot = ctx.table.add(io, id, input.task) orelse return error.NoFreeSlot;
     defer ctx.table.remove(io, slot);
     const started = Io.Clock.awake.now(io);
@@ -308,14 +313,18 @@ fn runInner(ctx: *Ctx, id: []const u8, input_json: []const u8) !void {
 test "a stitch runs on the graphics card when this computer can, else on the processor" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    const a = try prepareInput(arena.allocator(), "{\"task\":\"stitch_proxy\"}", true);
+    const a = try prepareInput(arena.allocator(), "{\"task\":\"stitch_proxy\"}", true, false);
     try std.testing.expectEqualStrings("stitch_proxy", a.task);
     try std.testing.expect(std.mem.indexOf(u8, a.json, "\"stitch_engine\":\"gpu\"") != null);
-    const b = try prepareInput(arena.allocator(), "{\"task\":\"stitch\",\"stitch_engine\":\"gpu\"}", false);
+    const b = try prepareInput(arena.allocator(), "{\"task\":\"stitch\",\"stitch_engine\":\"gpu\"}", false, false);
     try std.testing.expect(std.mem.indexOf(u8, b.json, "\"stitch_engine\":\"cpu\"") != null);
-    const c = try prepareInput(arena.allocator(), "{}", true);
+    const c = try prepareInput(arena.allocator(), "{}", true, false);
     try std.testing.expectEqualStrings("render", c.task);
     try std.testing.expect(std.mem.indexOf(u8, c.json, "stitch_engine") == null);
+    const d = try prepareInput(arena.allocator(), "{}", false, true);
+    try std.testing.expect(std.mem.indexOf(u8, d.json, "\"render_engine\":\"gpu\"") != null);
+    const e = try prepareInput(arena.allocator(), "{\"preview\":true}", false, true);
+    try std.testing.expect(std.mem.indexOf(u8, e.json, "render_engine") == null);
 }
 
 test "the result is render.js's last stdout line, when it is JSON" {

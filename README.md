@@ -21,9 +21,10 @@ bundled; porting it to Zig is the next stage. Not yet: self-update, a macOS pack
 
 ## Graphics card
 
-On Windows with an NVIDIA card (GTX 16 / RTX 20 or newer, with a current driver) `.360` videos are converted on the card
-(`gpu-stitch`); otherwise on the processor. The agent checks at start and says which in its log. A conversion that fails
-on the card fails; it is not repeated on the processor. Renders and MP4 previews use the processor.
+At start the agent tries the card (NVIDIA, AMD or Intel; `worker/cardcheck.js`) and says in its log what runs on it:
+exports through FFmpeg's `v360_vulkan` and the card's encoder; `.360` videos on an NVIDIA card (GTX 16 / RTX 20 or newer)
+fully (`gpu-stitch`, Windows), on other cards decoded and encoded by the card and projected by the processor. Previews
+use the processor. A job that fails on the card fails; it is not repeated on the processor.
 
 ## Windows
 

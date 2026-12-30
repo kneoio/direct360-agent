@@ -49,8 +49,8 @@ const TARGETS = {
     exe: '.exe',
     node: 'win-x64.zip',
     nodeBin: 'node.exe',
-    ffmpeg: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip',
-    ffmpegSource: 'FFmpeg source: https://github.com/FFmpeg/FFmpeg (release/8.1). Build scripts: https://github.com/BtbN/FFmpeg-Builds',
+    ffmpeg: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-9.1.zip',
+    ffmpegSource: 'FFmpeg source: https://github.com/FFmpeg/FFmpeg (release/9.1). Build scripts: https://github.com/BtbN/FFmpeg-Builds',
     aria2: 'https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip',
     archive: 'zip',
   },
@@ -59,8 +59,8 @@ const TARGETS = {
     exe: '',
     node: 'linux-x64.tar.xz',
     nodeBin: 'bin/node',
-    ffmpeg: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz',
-    ffmpegSource: 'FFmpeg source: https://github.com/FFmpeg/FFmpeg (release/8.1). Build scripts: https://github.com/BtbN/FFmpeg-Builds',
+    ffmpeg: 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-linux64-gpl-9.1.tar.xz',
+    ffmpegSource: 'FFmpeg source: https://github.com/FFmpeg/FFmpeg (release/9.1). Build scripts: https://github.com/BtbN/FFmpeg-Builds',
     aria2: null,
     archive: 'tar.gz',
   },
@@ -103,7 +103,7 @@ function findFile(dir, name) {
 /** worker/render.js, worker/receive.js (the local receiver) and every file they import, relative to the pipeline folder (its own collector). */
 async function pipelineFiles() {
   const { importedFiles } = await import(path.join(PIPELINE, 'src', 'version.js'));
-  const files = ['render.js', 'receive.js'].flatMap((name) => importedFiles(path.join(PIPELINE, 'worker', name)));
+  const files = ['render.js', 'receive.js', 'cardcheck.js'].flatMap((name) => importedFiles(path.join(PIPELINE, 'worker', name)));
   return [...new Set(files)].map((f) => path.relative(PIPELINE, f));
 }
 
