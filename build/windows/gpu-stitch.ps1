@@ -20,7 +20,7 @@ foreach ($name in 'cuda_nvcc', 'cuda_cudart') {
   if (-not $part) { throw "no $name for windows-x86_64 in CUDA $cudaRelease" }
   $zip = Join-Path $work "$name.zip"
   Invoke-WebRequest "$cudaBase/$($part.relative_path)" -OutFile $zip
-  if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $part.sha256) { throw "$name: checksum mismatch" }
+  if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $part.sha256) { throw "${name}: checksum mismatch" }
   Expand-Archive $zip (Join-Path $work $name)
   Copy-Item (Join-Path $work "$name\*\*") $cuda -Recurse -Force
 }
