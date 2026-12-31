@@ -1,6 +1,6 @@
 //! The Linux tray icon and its menu, as on Windows: the lens mark (white, for the dark top bar of Ubuntu and most
 //! desktops; pulsing while a job runs) and a menu with the version, the status (after an LED like the web app's), the running jobs, Connect to
-//! Direct360… and Enter connection code… (Disconnect once connected), Open Direct360, Start when the computer starts, Show log and Quit. It is an AppIndicator
+//! Direct360… and Enter connection code… (the connected users, Add another user… and a Disconnect for each), Open Direct360, Start when the computer starts, Show log and Quit. It is an AppIndicator
 //! (libayatana-appindicator3 with GTK 3), loaded when the tray starts, so the agent itself still runs without them
 //! (--headless). Runs the GTK main loop on the calling thread until Quit.
 const std = @import("std");
@@ -125,12 +125,16 @@ var last_led: ?u32 = null;
 var item_jobs: [jobs.slots]*Widget = undefined;
 var item_connect: *Widget = undefined;
 var item_code: *Widget = undefined;
-var item_disconnect: *Widget = undefined;
+var item_users: [sess.max_accounts]*Widget = undefined;
+var item_disconnect: [sess.max_accounts]*Widget = undefined;
+var shown: [sess.max_accounts]?*sess.Account = @splat(null);
+var shown_text: [sess.max_accounts][240]u8 = undefined;
+var shown_len: [sess.max_accounts]usize = @splat(0);
 var item_autostart: *Widget = undefined;
 var dim = false;
 var last_status: [200]u8 = undefined;
 var last_status_len: usize = 0;
-var last_unpaired: ?bool = null;
+var last_users: ?usize = null;
 var last_jobs: [jobs.slots][96]u8 = undefined;
 var last_jobs_len: [jobs.slots]?usize = @splat(null);
 
@@ -231,13 +235,30 @@ fn refresh() void {
         last_status_len = n;
     }
     setLed(statusColor());
-    const unpaired = tray.session.snapshot(tray.io).status == .unpaired;
-    if (last_unpaired != unpaired) {
-        // Connected: Disconnect only; not connected: the two ways to connect.
-        gtk.gtk_widget_set_visible(item_connect, @intFromBool(unpaired));
-        gtk.gtk_widget_set_visible(item_code, @intFromBool(unpaired));
-        gtk.gtk_widget_set_visible(item_disconnect, @intFromBool(!unpaired));
-        last_unpaired = unpaired;
+    var line_buf: [sess.max_accounts]sess.Line = undefined;
+    const users = tray.session.lines(tray.io, &line_buf);
+    if (last_users != users.len) {
+        gtk.gtk_menu_item_set_label(item_connect, if (users.len == 0) "Connect to Direct360…" else "Add another user…");
+        last_users = users.len;
+    }
+    for (0..sess.max_accounts) |i| {
+        if (i >= users.len) {
+            shown[i] = null;
+            shown_len[i] = 0;
+            gtk.gtk_widget_set_visible(item_users[i], 0);
+            gtk.gtk_widget_set_visible(item_disconnect[i], 0);
+            continue;
+        }
+        const l = &users[i];
+        if (shown[i] == l.account and std.mem.eql(u8, shown_text[i][0..shown_len[i]], l.slice())) continue;
+        shown[i] = l.account;
+        shown_len[i] = l.len;
+        @memcpy(shown_text[i][0..l.len], l.slice());
+        setLabel(item_users[i], l.slice());
+        var text: [280]u8 = undefined;
+        setLabel(item_disconnect[i], std.fmt.bufPrint(&text, "Disconnect {s}", .{l.user()}) catch "Disconnect");
+        gtk.gtk_widget_set_visible(item_users[i], 1);
+        gtk.gtk_widget_set_visible(item_disconnect[i], 1);
     }
     for (0..jobs.slots) |i| {
         const e = tray.table.snapshot(tray.io, i);
@@ -271,9 +292,13 @@ fn onConnect(_: *Widget, _: ?*anyopaque) callconv(.c) void {
     tray.connector.start();
 }
 
-/// Tray → Disconnect: forgets the pairing; a job running now finishes, then no more are taken.
-fn onDisconnect(_: *Widget, _: ?*anyopaque) callconv(.c) void {
-    if (!tray.connector.disconnect()) showResult("Disconnecting failed: the pairing could not be saved. See the log.");
+/// Tray → Disconnect: forgets that user's pairing; a job running now finishes, then no more are taken.
+fn onDisconnect(w: *Widget, _: ?*anyopaque) callconv(.c) void {
+    const i = for (item_disconnect, 0..) |item_w, n| {
+        if (item_w == w) break n;
+    } else return;
+    const account = shown[i] orelse return;
+    if (!tray.connector.disconnect(account)) showResult("Disconnecting failed: the pairing could not be saved. See the log.");
     refresh();
 }
 
@@ -503,10 +528,11 @@ pub fn run(t: *Tray) !void {
     gtk.gtk_image_menu_item_set_always_show_image(item_status, 1);
     gtk.gtk_menu_shell_append(menu, item_status);
     for (&item_jobs) |*w| w.* = item(menu, "", null);
+    for (&item_users) |*w| w.* = item(menu, "", null);
     separator(menu);
     item_connect = item(menu, "Connect to Direct360…", onConnect);
     item_code = item(menu, "Enter connection code…", onCode);
-    item_disconnect = item(menu, "Disconnect", onDisconnect);
+    for (&item_disconnect) |*w| w.* = item(menu, "", onDisconnect);
     _ = item(menu, "Open Direct360", onOpen);
     separator(menu);
     item_autostart = gtk.gtk_check_menu_item_new_with_label("Start when the computer starts");
@@ -517,7 +543,7 @@ pub fn run(t: *Tray) !void {
     if (t.show_log) _ = item(menu, "Show log", onLog);
     _ = item(menu, "Quit", onQuit);
     gtk.gtk_widget_show_all(menu);
-    for (item_jobs) |w| gtk.gtk_widget_set_visible(w, 0);
+    for (item_jobs ++ item_users ++ item_disconnect) |w| gtk.gtk_widget_set_visible(w, 0);
     refresh();
 
     gtk.app_indicator_set_menu(indicator, menu);

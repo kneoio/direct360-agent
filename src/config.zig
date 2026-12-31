@@ -11,6 +11,16 @@ pub const Config = struct {
     token: []const u8 = "",
     /// The site that connected this agent (its Settings page is opened from the tray); empty: the server without /api.
     web: []const u8 = "",
+    /// One per connected user. A pairing saved before several users were possible is in `token` above.
+    accounts: []const Account = &.{},
+};
+
+pub const Account = struct {
+    server: []const u8 = default_server,
+    token: []const u8,
+    web: []const u8 = "",
+    /// The user's email, as the server says it; empty until it did.
+    user: []const u8 = "",
 };
 
 /// `~/.direct360-agent.json` (USERPROFILE on Windows), or null when no home folder is known.

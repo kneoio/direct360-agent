@@ -161,6 +161,39 @@ test('pairs, takes a preview render, renders it and reports it done', { timeout:
   }
 });
 
+test('a second user is added: both are kept and both come online', { timeout: 60000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'd360-smoke-two-'));
+  const hellos = new Set();
+  let paired = 0;
+  const server = http.createServer(async (req, res) => {
+    await readBody(req);
+    const json = (data) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(data));
+    const n = String(req.headers.authorization || '').replace('Bearer t', '');
+    if (req.url === '/local-worker/pair') { paired += 1; json({ token: `t${paired}`, user: `u${paired}@x.pt` }); return; }
+    if (req.url === '/local-worker/hello') { hellos.add(n); json({ ok: true, user: `u${n}@x.pt` }); return; }
+    if (req.url === '/local-worker/jobs/next') { setTimeout(() => res.writeHead(204).end(), 500); return; }
+    json({ ok: true });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let helper = null;
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      const pairing = runHelper(['pair', 'ABCD-EFGH', '--server', base], tmp);
+      assert.equal(await pairing.exit, 0, pairing.out());
+    }
+    const saved = JSON.parse(fs.readFileSync(path.join(tmp, CONFIG), 'utf8'));
+    assert.deepEqual(saved.accounts.map((a) => a.user), ['u1@x.pt', 'u2@x.pt']);
+    helper = runHelper([], tmp);
+    await until(() => hellos.size === 2, 20000, `both online\n${helper.out()}`);
+  } finally {
+    helper?.child.kill();
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('an outdated helper is refused and says to update', { timeout: 60000 }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'd360-smoke-old-'));
   const { server, base } = await standIn({ clip: null, minMajor: 999 });

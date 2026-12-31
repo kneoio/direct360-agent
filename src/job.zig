@@ -8,6 +8,8 @@ const jobs = @import("jobs.zig");
 const log = @import("log.zig");
 
 pub const Ctx = struct {
+    /// The user this pairing is for (the address of its Account).
+    owner: usize = 0,
     gpa: std.mem.Allocator,
     io: Io,
     server: []const u8,
@@ -248,7 +250,7 @@ fn runInner(ctx: *Ctx, id: []const u8, input_json: []const u8) !void {
     var arena: std.heap.ArenaAllocator = .init(ctx.gpa);
     defer arena.deinit();
     const input = try prepareInput(arena.allocator(), input_json, ctx.gpu_stitch, ctx.card_render);
-    const slot = ctx.table.add(io, id, input.task) orelse return error.NoFreeSlot;
+    const slot = ctx.table.add(io, id, input.task, ctx.owner) orelse return error.NoFreeSlot;
     defer ctx.table.remove(io, slot);
     const started = Io.Clock.awake.now(io);
     const on = if (!std.mem.startsWith(u8, input.task, "stitch")) "" else if (ctx.gpu_stitch) " on the graphics card" else " on the processor";

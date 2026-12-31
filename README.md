@@ -4,7 +4,8 @@ Runs a [Direct360](https://direct360.app) user's heavy video jobs (`.360` stitch
 preview and final renders) on their own computer instead of the cloud. Written in Zig: one small program per system,
 no runtime to install for the agent itself.
 
-It pairs with a one-time code from Settings → Processing, takes jobs from the
+It pairs with a one-time code from Settings → Processing; several users can be connected, each with their own code
+(the tray menu lists them). It takes jobs from the
 Direct360 server by long poll, reports progress and live usage (CPU load, busy cores, memory), stops a job's whole
 process tree when the server cancels it, and reports the result. ffmpeg does the video work, unchanged.
 
@@ -31,7 +32,7 @@ use the processor. A job that fails on the card fails; it is not repeated on the
 `Direct360AgentSetup.exe` installs it for the current user (no administrator rights) and starts it. The
 agent lives in the tray (the Direct360 lens mark; it pulses while a job runs). When it is not connected yet it opens
 Direct360 → Settings → Processing in the browser; confirm there and it connects by itself. Its menu: the status and the
-running jobs, Connect to Direct360… and Enter connection code… (Disconnect once connected), Open Direct360, Start when the computer starts, Show log, Quit. The install folder
+running jobs, Connect to Direct360… (Add another user… once one is connected), Enter connection code…, a Disconnect for each user, Open Direct360, Start when the computer starts, Show log, Quit. The install folder
 goes on the user's PATH, so `direct360-helper-agent` runs from a new terminal (`direct360-helper-agent pair <CODE>`);
 `direct360-agent`, the name until 0.2.1, still works (`direct360-agent.cmd` beside it runs the same program).
 

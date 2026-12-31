@@ -250,8 +250,7 @@ pub fn main(init: std.process.Init) !void {
     try env.put("D360_AGENT_CONFIG", cfg_path);
     var cfg = try config.load(arena, io, cfg_path);
     if (opts.server) |s| cfg.server = s;
-    var session = try sess.Session.init(gpa, io, cfg.server, cfg.token, cfg.web);
-    defer session.deinit();
+    var session = try sess.Session.init(gpa, cfg, cfg_path, opts.server);
 
     if (opts.command == .pair) {
         var api = Api.init(gpa, io, cfg.server, "");
@@ -262,23 +261,22 @@ pub fn main(init: std.process.Init) !void {
             else => fail("Pairing failed: {s}", .{@errorName(err)}),
         };
         defer r.deinit(gpa);
-        const Paired = struct { token: []const u8 };
+        const Paired = struct { token: []const u8, user: ?[]const u8 = null };
         const paired = try std.json.parseFromSliceLeaky(Paired, arena, r.body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
-        try config.save(gpa, io, cfg_path, .{ .server = cfg.server, .token = paired.token, .web = cfg.web });
+        try session.add(io, cfg.server, paired.token, cfg.web, paired.user orelse "");
         log.say(io, "Paired with {s}. Now start the agent: direct360-helper-agent", .{cfg.server});
         return;
     }
 
-    var connector: connect.Connector = .{ .gpa = gpa, .io = io, .session = &session, .info = &info, .config_path = cfg_path };
+    var connector: connect.Connector = .{ .gpa = gpa, .io = io, .session = &session, .info = &info };
     if (opts.command == .connect) {
         connector.start();
         while (connector.active.load(.acquire)) io.sleep(.fromMilliseconds(200), .awake) catch break;
-        const now = try session.creds(io, arena);
-        if (now.token.len == 0 or !session.changed(0)) fail("Not connected.", .{});
+        if (session.added.load(.acquire) == 0) fail("Not connected.", .{});
         return;
     }
 
-    if (!tray_app and cfg.token.len == 0) fail("This agent is not paired yet. In Direct360, open Settings → Processing for a code, then run:\n  direct360-helper-agent pair <code>\nor connect in the browser: direct360-helper-agent connect", .{});
+    if (!tray_app and session.count == 0) fail("This agent is not paired yet. In Direct360, open Settings → Processing for a code, then run:\n  direct360-helper-agent pair <code>\nor connect in the browser: direct360-helper-agent connect", .{});
     log.say(io, "ffmpeg {s}, {d} threads, {d:.0} GB, hardware encoders: {s}", .{
         if (info.ffmpeg.len > 0) info.ffmpeg else "?",
         info.cpuThreads,
@@ -299,7 +297,7 @@ pub fn main(init: std.process.Init) !void {
         .gpa = gpa,
         .io = io,
         .server = cfg.server,
-        .token = cfg.token,
+        .token = "",
         .env = env,
         .node = node,
         .render_js = render_js orelse "",
@@ -322,12 +320,12 @@ pub fn main(init: std.process.Init) !void {
     if (tray_app) {
         if (missing) |m| {
             log.say(io, "cannot run jobs: {s}", .{m});
-            session.setStatus(io, .stopped, m);
+            session.stop(io, m);
         } else {
-            const loop = try std.Thread.spawn(.{}, agent.supervise, .{ &ctx, &info, &session });
+            const loop = try std.Thread.spawn(.{}, superviseTray, .{ &ctx, &info, &session });
             loop.detach();
         }
-        if (cfg.token.len == 0) connector.start();
+        if (session.count == 0) connector.start();
         var t: tray_ui.Tray = .{
             .gpa = gpa,
             .io = io,
@@ -351,11 +349,15 @@ pub fn main(init: std.process.Init) !void {
         std.process.exit(0);
     }
 
-    agent.serve(&ctx, &info, &session, 0) catch |err| switch (err) {
+    agent.supervise(&ctx, &info, &session, true) catch |err| switch (err) {
         error.NotPaired => fail("This agent is no longer paired. Pair it again from Settings → Processing.", .{}),
         error.Outdated => fail("This agent is too old for the server; update it.", .{}),
         else => fail("The agent stopped: {s}", .{@errorName(err)}),
     };
+}
+
+fn superviseTray(ctx: *const job.Ctx, info: *const machine.Info, session: *sess.Session) void {
+    agent.supervise(ctx, info, session, false) catch |err| session.stop(ctx.io, @errorName(err));
 }
 
 test "command line: pair with a code, options with values" {

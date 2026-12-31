@@ -7,11 +7,11 @@
 const std = @import("std");
 const Io = std.Io;
 const Api = @import("api.zig").Api;
-const config = @import("config.zig");
 const log = @import("log.zig");
 const machine = @import("machine.zig");
 const platform = @import("platform.zig");
-const Session = @import("session.zig").Session;
+const sess = @import("session.zig");
+const Session = sess.Session;
 
 const wait_ms = 10 * 60 * 1000;
 
@@ -20,7 +20,6 @@ pub const Connector = struct {
     io: Io,
     session: *Session,
     info: *const machine.Info,
-    config_path: []const u8,
     /// While a connect waits for the browser, its page (to open again instead of starting another).
     active: std.atomic.Value(bool) = .init(false),
     url: [512]u8 = undefined,
@@ -109,10 +108,9 @@ pub const Connector = struct {
             text(&request, .forbidden, "This link is not for this Direct360 Helper Agent.");
             return false;
         }
-        const current = c.session.creds(io, a) catch return false;
         // The page that issued the code says which server and site it belongs to: the agent pairs there.
-        const server = httpUrl(q.server) orelse current.server;
-        const web = httpUrl(q.web) orelse current.web;
+        const server = httpUrl(q.server) orelse c.session.defaultServer(io);
+        const web = httpUrl(q.web) orelse c.session.defaultWeb(io);
         if (c.pairWith(a, server, web, q.code)) |why| {
             const msg = std.fmt.allocPrint(a, "Connecting the Direct360 Helper Agent failed: {s}", .{why}) catch "Connecting the Direct360 Helper Agent failed.";
             text(&request, .bad_request, msg);
@@ -127,25 +125,15 @@ pub const Connector = struct {
     /// Pairs with a code the user typed in the tray (from Direct360 → Settings → Processing), on the server this agent
     /// uses. Null once paired, else what went wrong, to show the user.
     pub fn pairCode(c: *Connector, a: std.mem.Allocator, code: []const u8) ?[]const u8 {
-        const current = c.session.creds(c.io, a) catch return "out of memory";
-        return c.pairWith(a, current.server, current.web, std.mem.trim(u8, code, " \t\r\n"));
+        return c.pairWith(a, c.session.defaultServer(c.io), c.session.defaultWeb(c.io), std.mem.trim(u8, code, " \t\r\n"));
     }
 
-    /// Tray → Disconnect: forgets this agent's token (in the saved pairing too); the job loop takes no more jobs (one
-    /// already running finishes) and the status is Not connected, so the tray offers to connect again. The server keeps it listed until
-    /// it is removed in Direct360 → Settings → Processing. False when the pairing could not be saved without the token.
-    pub fn disconnect(c: *Connector) bool {
-        const io = c.io;
-        var arena: std.heap.ArenaAllocator = .init(c.gpa);
-        defer arena.deinit();
-        const current = c.session.creds(io, arena.allocator()) catch return false;
-        config.save(c.gpa, io, c.config_path, .{ .server = current.server, .token = "", .web = current.web }) catch |err| {
-            log.say(io, "disconnecting failed: the pairing could not be saved ({s})", .{@errorName(err)});
-            return false;
-        };
-        c.session.setCreds(io, current.server, "", current.web) catch return false;
-        c.session.setStatus(io, .unpaired, "");
-        log.say(io, "disconnected from Direct360", .{});
+    /// Tray → Disconnect: forgets this user's token (in the saved pairing too); no more of their jobs are taken (one
+    /// already running finishes). The server keeps the helper listed until it is removed in Direct360 → Settings →
+    /// Processing. False when the pairing could not be saved without the token.
+    pub fn disconnect(c: *Connector, account: *sess.Account) bool {
+        if (!c.session.remove(c.io, account)) return false;
+        log.say(c.io, "disconnected a user from Direct360", .{});
         return true;
     }
 
@@ -164,15 +152,16 @@ pub const Connector = struct {
             };
         };
         defer r.deinit(c.gpa);
-        const Paired = struct { token: []const u8 };
+        const Paired = struct { token: []const u8, user: ?[]const u8 = null };
         // Copied out of the reply, which is freed when this function returns.
         const p = std.json.parseFromSliceLeaky(Paired, a, r.body, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch {
             log.say(io, "connecting failed: the server's answer has no token", .{});
             return "the server's answer was not understood.";
         };
-        config.save(c.gpa, io, c.config_path, .{ .server = server, .token = p.token, .web = web }) catch |err|
-            log.say(io, "the pairing could not be saved ({s}); it lasts until the agent quits", .{@errorName(err)});
-        c.session.setCreds(io, server, p.token, web) catch return "out of memory";
+        c.session.add(io, server, p.token, web, p.user orelse "") catch |err| return switch (err) {
+            error.TooManyUsers => "this computer has too many users connected. Disconnect one from the tray first.",
+            else => "out of memory",
+        };
         log.say(io, "connected to Direct360 at {s}", .{server});
         return null;
     }

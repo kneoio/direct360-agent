@@ -24,9 +24,11 @@ const Stats = struct {
     memUsedGb: ?f64,
     memTotalGb: f64,
     jobs: []const JobStat,
+    /// Every place is taken, also by other users' jobs: a job of this user waits its turn.
+    busyElsewhere: bool,
 };
 
-fn statsLoop(ctx: *job.Ctx, info: *const machine.Info, session: *Session, generation: u64) void {
+fn statsLoop(ctx: *job.Ctx, info: *const machine.Info, account: *sess.Account) void {
     const io = ctx.io;
     var api = Api.init(ctx.gpa, io, ctx.server, ctx.token);
     defer api.deinit();
@@ -40,7 +42,7 @@ fn statsLoop(ctx: *job.Ctx, info: *const machine.Info, session: *Session, genera
         const wait: u64 = if (busy or first) stats_busy_ms else stats_idle_ms;
         first = false;
         io.sleep(.fromMilliseconds(@intCast(wait)), .awake) catch return;
-        if (session.changed(generation) or !ctx.serving.load(.acquire)) return;
+        if (account.removed.load(.acquire) or !ctx.serving.load(.acquire)) return;
         since_hello += wait;
         if (since_hello >= hello_every_ms) {
             since_hello = 0;
@@ -52,7 +54,7 @@ fn statsLoop(ctx: *job.Ctx, info: *const machine.Info, session: *Session, genera
         for (0..jobs.slots) |i| {
             snaps[i] = ctx.table.snapshot(io, i);
             const e = &snaps[i];
-            if (!e.used) continue;
+            if (!e.used or e.owner != ctx.owner) continue;
             list[n] = .{ .task = e.task[0..e.task_len], .phase = if (e.phase_len > 0) e.phase[0..e.phase_len] else null, .progress = e.progress };
             n += 1;
         }
@@ -65,6 +67,7 @@ fn statsLoop(ctx: *job.Ctx, info: *const machine.Info, session: *Session, genera
             .memUsedGb = if (mem.available) |a| machine.gb(mem.total -| a) else null,
             .memTotalGb = machine.gb(mem.total),
             .jobs = list[0..n],
+            .busyElsewhere = ctx.table.count(io) >= jobs.limit and n < jobs.limit,
         };
         if (api.post("/local-worker/stats", .{ .stats = stats })) |r| r.deinit(ctx.gpa) else |err| if (ctx.verbose) log.say(io, "stats not sent ({s})", .{@errorName(err)});
     }
@@ -72,9 +75,9 @@ fn statsLoop(ctx: *job.Ctx, info: *const machine.Info, session: *Session, genera
 
 const NextJob = struct { id: []const u8, input: std.json.Value };
 
-/// Takes jobs with `ctx`'s pairing until the server refuses it (`error.NotPaired`, `error.Outdated`) or the session's
-/// pairing changes (`error.Restart`). The server not being reached is not an error: the loop keeps trying.
-pub fn serve(ctx: *job.Ctx, info: *const machine.Info, session: *Session, generation: u64) !void {
+/// Takes jobs with `ctx`'s pairing until the server refuses it (`error.NotPaired`, `error.Outdated`) or the user is
+/// disconnected (`error.Removed`). The server not being reached is not an error: the loop keeps trying.
+pub fn serve(ctx: *job.Ctx, info: *const machine.Info, session: *Session, account: *sess.Account) !void {
     const io = ctx.io;
     ctx.serving.store(true, .release);
     defer ctx.serving.store(false, .release);
@@ -83,41 +86,45 @@ pub fn serve(ctx: *job.Ctx, info: *const machine.Info, session: *Session, genera
     var backoff_ms: u64 = 0;
     // Hello first; while the server is not reached, keep trying.
     while (true) {
-        if (session.changed(generation)) return error.Restart;
+        if (account.removed.load(.acquire)) return error.Removed;
         const hello = api.post("/local-worker/hello", .{ .info = info.* }) catch |err| {
             if (err == error.NotPaired or err == error.Outdated) return err;
             backoff_ms = @min(30_000, if (backoff_ms == 0) 2000 else backoff_ms * 2);
-            session.setStatus(io, .unreachable_server, @errorName(err));
+            session.setStatus(io, account, .unreachable_server, @errorName(err));
             log.say(io, "server not reached ({s}); trying again in {d}s", .{ @errorName(err), backoff_ms / 1000 });
             io.sleep(.fromMilliseconds(@intCast(backoff_ms)), .awake) catch return;
             continue;
         };
-        hello.deinit(ctx.gpa);
+        defer hello.deinit(ctx.gpa);
+        const Hello = struct { user: ?[]const u8 = null };
+        var answer = try std.json.parseFromSlice(Hello, ctx.gpa, hello.body, .{ .ignore_unknown_fields = true });
+        defer answer.deinit();
+        if (answer.value.user) |u| session.setUser(io, account, u);
         break;
     }
     backoff_ms = 0;
-    session.setStatus(io, .ready, "");
+    session.setStatus(io, account, .ready, "");
     log.say(io, "Direct360 Helper Agent {s} is running for {s}", .{ machine.version, ctx.server });
 
-    const stats_thread = try std.Thread.spawn(.{}, statsLoop, .{ ctx, info, session, generation });
+    const stats_thread = try std.Thread.spawn(.{}, statsLoop, .{ ctx, info, account });
     stats_thread.detach();
 
     while (true) {
-        if (session.changed(generation)) return error.Restart;
-        if (ctx.active.load(.acquire) >= jobs.slots) {
+        if (account.removed.load(.acquire)) return error.Removed;
+        if (ctx.active.load(.acquire) >= jobs.limit) {
             io.sleep(.fromMilliseconds(300), .awake) catch return;
             continue;
         }
         const r = api.get("/local-worker/jobs/next") catch |err| {
             if (err == error.NotPaired or err == error.Outdated) return err;
             backoff_ms = @min(30_000, if (backoff_ms == 0) 2000 else backoff_ms * 2);
-            session.setStatus(io, .unreachable_server, @errorName(err));
+            session.setStatus(io, account, .unreachable_server, @errorName(err));
             log.say(io, "server not reached ({s}); trying again in {d}s", .{ @errorName(err), backoff_ms / 1000 });
             io.sleep(.fromMilliseconds(@intCast(backoff_ms)), .awake) catch return;
             continue;
         };
         defer r.deinit(ctx.gpa);
-        if (backoff_ms != 0) session.setStatus(io, .ready, "");
+        if (backoff_ms != 0) session.setStatus(io, account, .ready, "");
         backoff_ms = 0;
         if (r.status == 204 or r.body.len == 0) continue;
         var parsed = std.json.parseFromSlice(NextJob, ctx.gpa, r.body, .{ .ignore_unknown_fields = true }) catch |err| {
@@ -139,46 +146,49 @@ pub fn serve(ctx: *job.Ctx, info: *const machine.Info, session: *Session, genera
     }
 }
 
-fn waitForChange(io: Io, session: *Session, generation: u64) void {
-    while (!session.changed(generation)) io.sleep(.fromMilliseconds(500), .awake) catch return;
+/// One user's job loop, until the user is disconnected or the server refuses the pairing.
+fn runAccount(base: *const job.Ctx, info: *const machine.Info, session: *Session, account: *sess.Account) void {
+    const io = base.io;
+    // Kept: job threads may still use it after the loop ends.
+    const ctx = base.gpa.create(job.Ctx) catch return session.setStatus(io, account, .stopped, "out of memory");
+    ctx.* = base.*;
+    ctx.server = account.server;
+    ctx.token = account.token;
+    ctx.owner = @intFromPtr(account);
+    session.setStatus(io, account, .starting, "");
+    serve(ctx, info, session, account) catch |err| switch (err) {
+        error.Removed => {},
+        error.NotPaired => {
+            log.say(io, "the server no longer knows this pairing; connect again from the tray", .{});
+            session.setStatus(io, account, .unpaired, "");
+        },
+        error.Outdated => session.setStatus(io, account, .outdated, ""),
+        else => {
+            log.say(io, "the job loop stopped: {s}", .{@errorName(err)});
+            session.setStatus(io, account, .stopped, @errorName(err));
+        },
+    };
 }
 
-/// The tray app's job loop: runs with the session's pairing, waits while there is none or the server refused this
-/// version, and starts again whenever the pairing changes. Never returns.
-pub fn supervise(base: *const job.Ctx, info: *const machine.Info, session: *Session) void {
+/// Runs a job loop for every connected user, as users come and go. In the terminal (`terminal`) it ends with an error
+/// once the server refuses every one of them; the tray app never returns.
+pub fn supervise(base: *const job.Ctx, info: *const machine.Info, session: *Session, terminal: bool) !void {
     const io = base.io;
     while (true) {
-        // One allocation per pairing, kept: job threads of an older pairing may still use their copy.
-        const creds = session.creds(io, base.gpa) catch {
-            io.sleep(.fromSeconds(1), .awake) catch return;
-            continue;
-        };
-        if (creds.token.len == 0) {
-            session.setStatus(io, .unpaired, "");
-            waitForChange(io, session, creds.generation);
-            continue;
+        while (session.takeNew(io)) |account| {
+            const t = std.Thread.spawn(.{}, runAccount, .{ base, info, session, account }) catch |err| {
+                log.say(io, "the job loop could not start ({s})", .{@errorName(err)});
+                session.setStatus(io, account, .stopped, @errorName(err));
+                continue;
+            };
+            t.detach();
         }
-        session.setStatus(io, .starting, "");
-        const ctx = base.gpa.create(job.Ctx) catch return;
-        ctx.* = base.*;
-        ctx.server = creds.server;
-        ctx.token = creds.token;
-        serve(ctx, info, session, creds.generation) catch |err| switch (err) {
-            error.Restart => {},
-            error.NotPaired => {
-                log.say(io, "the server no longer knows this agent; connect again from the tray", .{});
-                session.setStatus(io, .unpaired, "");
-                waitForChange(io, session, creds.generation);
-            },
-            error.Outdated => {
-                session.setStatus(io, .outdated, "");
-                waitForChange(io, session, creds.generation);
-            },
-            else => {
-                log.say(io, "the job loop stopped: {s}", .{@errorName(err)});
-                session.setStatus(io, .stopped, @errorName(err));
-                waitForChange(io, session, creds.generation);
-            },
+        if (terminal) switch (session.snapshot(io).status) {
+            .unpaired => return error.NotPaired,
+            .outdated => return error.Outdated,
+            .stopped => return error.Stopped,
+            else => {},
         };
+        io.sleep(.fromMilliseconds(500), .awake) catch return;
     }
 }

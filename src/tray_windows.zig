@@ -1,6 +1,6 @@
 //! The Windows tray icon and its menu, as in direct360-helper 2.0.4: the lens mark (black on a light taskbar, white on
 //! a dark one, pulsing while a job runs), a tooltip with the status, and a menu with the version, the status, the
-//! running jobs (drawn as information, not options: the name in bold, the status after an LED like the web app's), Connect to Direct360… and Enter connection code… (Disconnect once connected), Open Direct360, Start when the computer starts, Show log and Quit.
+//! running jobs (drawn as information, not options: the name in bold, the status after an LED like the web app's), Connect to Direct360… and Enter connection code… (the connected users, Add another user… and a Disconnect for each), Open Direct360, Start when the computer starts, Show log and Quit.
 //! Runs the window message loop on the calling thread until Quit.
 const std = @import("std");
 const builtin = @import("builtin");
@@ -208,11 +208,12 @@ const ID_AUTOSTART = 3;
 const ID_LOG = 4;
 const ID_QUIT = 5;
 const ID_CODE = 6;
-const ID_DISCONNECT = 7;
 /// The menu's first lines, drawn by the agent (owner-draw) so they read as information, not as options.
 const ID_TITLE = 20;
 const ID_STATUS = 21;
 const ID_JOB = 22; // one per running job: ID_JOB + slot
+const ID_USER = ID_JOB + jobs.slots; // one per connected user
+const ID_DISCONNECT = 60; // one per connected user
 
 const WM_CLOSE = 0x0010;
 const WM_SETFONT = 0x0030;
@@ -339,7 +340,7 @@ fn add(menu: HMENU, flags: u32, id: usize, text: []const u8) void {
 /// text colour. They are greyed items, so they cannot be clicked, but drawn here, so they do not look like options
 /// that are switched off.
 const HeadLine = struct { text: [120]u16 = undefined, len: usize = 0 };
-var head: [2 + jobs.slots]HeadLine = @splat(.{});
+var head: [2 + jobs.slots + sess.max_accounts]HeadLine = @splat(.{});
 var head_dot: u32 = 0;
 var font_normal: ?*anyopaque = null;
 var font_bold: ?*anyopaque = null;
@@ -414,7 +415,7 @@ fn drawHead(di: *DRAWITEMSTRUCT) void {
     const col_x = rc.left + m.pad;
     if (i == 1) drawLed(hdc, col_x, mid - @divTrunc(m.col, 2), m.col, head_dot);
     _ = SetBkMode(hdc, TRANSPARENT);
-    _ = SetTextColor(hdc, GetSysColor(if (i >= 2) COLOR_GRAYTEXT else COLOR_MENUTEXT));
+    _ = SetTextColor(hdc, GetSysColor(if (i >= 2 and i < ID_USER - ID_TITLE) COLOR_GRAYTEXT else COLOR_MENUTEXT));
     // The name starts at the left edge; the status and the jobs after the LED's column.
     const text_x = if (i == 0) col_x else col_x + m.col + m.pad;
     _ = TextOutW(hdc, text_x, mid - @divTrunc(m.text_h, 2), &head[i].text, @intCast(head[i].len));
@@ -494,13 +495,18 @@ fn showMenu(hwnd: HWND) void {
         setHead(2 + i, text);
         _ = AppendMenuW(menu, MF_OWNERDRAW | MF_GRAYED, ID_JOB + i, null);
     }
+    var line_buf: [sess.max_accounts]sess.Line = undefined;
+    const users = tray.session.lines(tray.io, &line_buf);
+    for (users, 0..) |*l, i| {
+        setHead(ID_USER - ID_TITLE + i, l.slice());
+        _ = AppendMenuW(menu, MF_OWNERDRAW | MF_GRAYED, ID_USER + i, null);
+    }
     _ = AppendMenuW(menu, MF_SEPARATOR, 0, null);
-    // Connected: Disconnect only; not connected: the two ways to connect.
-    if (tray.session.snapshot(tray.io).status == .unpaired) {
-        add(menu, MF_STRING, ID_CONNECT, "Connect to Direct360…");
-        add(menu, MF_STRING, ID_CODE, "Enter connection code…");
-    } else {
-        add(menu, MF_STRING, ID_DISCONNECT, "Disconnect");
+    add(menu, MF_STRING, ID_CONNECT, if (users.len == 0) "Connect to Direct360…" else "Add another user…");
+    add(menu, MF_STRING, ID_CODE, "Enter connection code…");
+    for (users, 0..) |*l, i| {
+        var text: [280]u8 = undefined;
+        add(menu, MF_STRING, ID_DISCONNECT + i, std.fmt.bufPrint(&text, "Disconnect {s}", .{l.user()}) catch "Disconnect");
     }
     add(menu, MF_STRING, ID_OPEN, "Open Direct360");
     _ = AppendMenuW(menu, MF_SEPARATOR, 0, null);
@@ -517,7 +523,6 @@ fn showMenu(hwnd: HWND) void {
     switch (cmd) {
         ID_CONNECT => tray.connector.start(),
         ID_CODE => enterCode(),
-        ID_DISCONNECT => disconnect(),
         ID_OPEN => {
             var web_buf: [300]u8 = undefined;
             var url_buf: [320]u8 = undefined;
@@ -532,7 +537,7 @@ fn showMenu(hwnd: HWND) void {
             _ = Shell_NotifyIconW(NIM_DELETE, @constCast(&NOTIFYICONDATAW{ .hWnd = hwnd }));
             PostQuitMessage(0);
         },
-        else => {},
+        else => if (cmd >= ID_DISCONNECT and cmd - ID_DISCONNECT < users.len) disconnect(users[@intCast(cmd - ID_DISCONNECT)].account),
     }
 }
 
@@ -631,13 +636,13 @@ const MB_OKCANCEL = 0x1;
 const MB_ICONWARNING = 0x30;
 
 /// Tray → Disconnect; while a job runs, asks first (it finishes, then no more come).
-fn disconnect() void {
+fn disconnect(account: *sess.Account) void {
     if (busy()) {
         var buf: [300]u16 = undefined;
         const ask = "Disconnect from Direct360? The job running now finishes, then this computer takes no more jobs until you connect again.";
         if (MessageBoxW(null, wide(&buf, ask).ptr, L("Direct360 Helper Agent"), MB_OKCANCEL | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST) != IDOK) return;
     }
-    if (!tray.connector.disconnect()) message(MB_ICONERROR, "Disconnecting failed: the pairing could not be saved. See the log.");
+    if (!tray.connector.disconnect(account)) message(MB_ICONERROR, "Disconnecting failed: the pairing could not be saved. See the log.");
     last_tip = @splat(0);
     notify(NIM_MODIFY);
 }

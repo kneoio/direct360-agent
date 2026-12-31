@@ -3,7 +3,11 @@
 const std = @import("std");
 const Io = std.Io;
 
-pub const slots = 2;
+/// Jobs the agent runs at once, for all its users together.
+pub const limit = 2;
+/// Room in the table: two users' long polls can each bring a job before either sees the other's.
+pub const slots = session.max_accounts + 1;
+const session = @import("session.zig");
 
 pub const Progress = struct {
     phase: ?[]const u8 = null,
@@ -21,6 +25,8 @@ pub fn progressJson(line: []const u8) ?[]const u8 {
 
 pub const Entry = struct {
     used: bool = false,
+    /// The user it is for (the address of its Account).
+    owner: usize = 0,
     id: [64]u8 = undefined,
     id_len: usize = 0,
     task: [32]u8 = undefined,
@@ -49,12 +55,12 @@ pub const Table = struct {
     mutex: Io.Mutex = .init,
     entries: [slots]Entry = @splat(.{}),
 
-    pub fn add(t: *Table, io: Io, id: []const u8, task: []const u8) ?usize {
+    pub fn add(t: *Table, io: Io, id: []const u8, task: []const u8, owner: usize) ?usize {
         t.mutex.lockUncancelable(io);
         defer t.mutex.unlock(io);
         for (&t.entries, 0..) |*e, i| {
             if (e.used) continue;
-            e.* = .{ .used = true };
+            e.* = .{ .used = true, .owner = owner };
             e.id_len = copyInto(&e.id, id);
             e.task_len = copyInto(&e.task, task);
             return i;
@@ -113,11 +119,11 @@ test "progress lines: only PROGRESS with a JSON object" {
 test "the table keeps a fixed number of running jobs" {
     const io = std.testing.io;
     var t: Table = .{};
-    const a = t.add(io, "job-a", "render").?;
-    _ = t.add(io, "job-b", "telemetry").?;
-    try std.testing.expect(t.add(io, "job-c", "render") == null);
+    const a = t.add(io, "job-a", "render", 1).?;
+    for (1..slots) |_| _ = t.add(io, "job-b", "telemetry", 2).?;
+    try std.testing.expect(t.add(io, "job-c", "render", 1) == null);
     t.setProgress(io, a, "{\"progress\":5}", .{ .progress = 5 });
     try std.testing.expectEqual(@as(u64, 1), t.snapshot(io, a).seq);
     t.remove(io, a);
-    try std.testing.expectEqual(@as(usize, 1), t.count(io));
+    try std.testing.expectEqual(@as(usize, slots - 1), t.count(io));
 }
